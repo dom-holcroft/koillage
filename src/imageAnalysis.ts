@@ -23,8 +23,8 @@ import { buildRegionConcentricTours, sampleClosedTour, type ClosedTour } from ".
 import type { AnalysisResult, FishSeed, RegionField, SpawnSettings } from "./types";
 
 const IMAGE_COLOR_FAMILIES = 14;
-// Observed in 7-image tests: 34px + min 65 cells keeps stars and small subjects crisp while wide fields swim freely.
-const WIDE_INTERIOR_THRESHOLD_PX = 34;
+// Observed in 7-image tests: 24px + min 65 cells lets wind/sky ribbons flow freely while keeping stars and small subjects crisp.
+const WIDE_INTERIOR_THRESHOLD_PX = 24;
 const WIDE_INTERIOR_MIN_CELLS = 65;
 const OPAQUE_ALPHA_THRESHOLD = 50;
 const TEXT_ALPHA_THRESHOLD = 100;
@@ -32,10 +32,10 @@ const MIN_GRID_ROWS = 32;
 
 const IMAGE_MIN_RING_STEP = 18;
 const IMAGE_MAX_RING_STEP = 26;
-const WIDE_RIM_FISH_RATIO = 0.38;
+const WIDE_RIM_FISH_RATIO = 0.36;
 const WIDE_RIM_SCALE_FACTOR = 0.84;
 const WIDE_INTERIOR_SCALE_FACTOR = 1.10;
-const INTERIOR_MIN_EDT_PX = 18;
+const INTERIOR_MIN_EDT_PX = 14;
 const LOCAL_COLOR_BLEND = 0.60;
 
 const DETAIL_WIDTH_OFFSET_PX = 10;
@@ -687,7 +687,13 @@ function buildImageSeedsAndTours(
         }
     }
 
-    seeds.sort((a, b) => b.scale - a.scale);
+    // Draw large background regions first so small focal features (stars, eyes, subjects) stay visible on top.
+    seeds.sort((a, b) => {
+        const areaA = a.regionId >= 0 ? summary.area[a.regionId] : 0;
+        const areaB = b.regionId >= 0 ? summary.area[b.regionId] : 0;
+        if (areaA !== areaB) return areaB - areaA;
+        return b.scale - a.scale;
+    });
     return {
         seeds,
         regionField: { cols, rows, labels, edt: sharedEdt, etfX, etfY, etfCoherency }
