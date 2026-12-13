@@ -23,8 +23,9 @@ import { buildRegionConcentricTours, sampleClosedTour, type ClosedTour } from ".
 import type { AnalysisResult, FishSeed, RegionField, SpawnSettings } from "./types";
 
 const IMAGE_COLOR_FAMILIES = 14;
-// Observed in tests: 34px keeps stripes and wide fields open while narrow details stay ringed.
+// Observed in 7-image tests: 34px + min 65 cells keeps stars and small subjects crisp while wide fields swim freely.
 const WIDE_INTERIOR_THRESHOLD_PX = 34;
+const WIDE_INTERIOR_MIN_CELLS = 65;
 const OPAQUE_ALPHA_THRESHOLD = 50;
 const TEXT_ALPHA_THRESHOLD = 100;
 const MIN_GRID_ROWS = 32;
@@ -588,6 +589,7 @@ function buildImageSeedsAndTours(
         const area = summary.area[reg];
         if (area === 0) continue;
 
+        const wideThresh = area >= WIDE_INTERIOR_MIN_CELLS ? WIDE_INTERIOR_THRESHOLD_PX : Infinity;
         const { tours: regionTours, maxDist, isWideInterior } = buildRegionConcentricTours(
             labels,
             cols,
@@ -597,7 +599,7 @@ function buildImageSeedsAndTours(
             virtualHeight,
             IMAGE_MIN_RING_STEP,
             IMAGE_MAX_RING_STEP,
-            WIDE_INTERIOR_THRESHOLD_PX,
+            wideThresh,
             sharedEdt
         );
         regionToursList[reg] = regionTours;

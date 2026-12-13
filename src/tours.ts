@@ -13,6 +13,8 @@ const SMOOTH_PASSES = 4;
 const SMOOTH_NEIGHBOR_WEIGHT = 0.22;
 const SMOOTH_CENTER_WEIGHT = 0.56;
 const MIN_TOUR_LENGTH_CELLS = 4;
+// Observed in 7-image tests: skips pinched inner puddles shorter than ~14 cells that trap fish in tight eddies.
+const MIN_INNER_TOUR_LENGTH_CELLS = 14;
 
 export interface ClosedTour {
     pointsX: Float32Array;
@@ -347,7 +349,12 @@ export function buildRegionConcentricTours(
                 virtualHeight,
                 0
             );
-            allTours.push(...innerTours);
+            const minInnerLen = cellStep * MIN_INNER_TOUR_LENGTH_CELLS;
+            for (const tour of innerTours) {
+                if (tour.totalLength >= minInnerLen) {
+                    allTours.push(tour);
+                }
+            }
         }
     }
 

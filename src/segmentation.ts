@@ -16,7 +16,8 @@ const NOISE_SPECK_MIN_CELLS = 4;
 const LOW_CONTRAST_MERGE_DIST_SQ = 0.032;
 
 const TENSOR_CHROMA_WEIGHT = 2.2;
-const TENSOR_BLUR_PASSES = 5;
+// Observed in 7-image tests: 8 blur passes smooth sky/water flow without washing out strong contours.
+const TENSOR_BLUR_PASSES = 8;
 const TENSOR_ENERGY_GAIN = 45.0;
 
 export interface OklabChannels {

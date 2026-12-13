@@ -446,8 +446,8 @@ export class School {
         const separationWeight = 2.1 + schoolingScalar * 0.3;
         const alignmentWeight = schoolingScalar * 2.1;
         const cohesionWeight = schoolingScalar * 0.78;
-        const sepFactor = 1.0 - focusScalar * 0.30;
-        const alignFactor = 1.0 - focusScalar * 0.25;
+        const sepFactor = 1.0 - focusScalar * 0.36;
+        const alignFactor = 1.0 - focusScalar * 0.14;
         const cohesionFactor = 1.0 - focusScalar * 0.85;
         const groupSmoothBlend = 0.28;
         const groupDecay = 0.88;
@@ -651,7 +651,12 @@ export class School {
     ): void {
         const tour = fieldGrid.tours[this.tourIndex[fishIndex]];
         const isBg = this.isForeground[fishIndex] === 0;
-        const lookAheadDist = (isBg ? Math.max(22, 46 * scale) : Math.max(14, 28 * scale)) * this.tourDirection[fishIndex];
+        const rawLookAhead = isBg ? Math.max(22, 46 * scale) : Math.max(14, 28 * scale);
+        // Cap look-ahead on compact contours so fish follow the perimeter instead of cutting chords.
+        const clampedLookAhead = tour.totalLength > 1e-3
+            ? Math.min(rawLookAhead, tour.totalLength * 0.16)
+            : rawLookAhead;
+        const lookAheadDist = clampedLookAhead * this.tourDirection[fishIndex];
 
         this.tourSegment[fishIndex] = sampleClosedTour(
             tour,
@@ -679,7 +684,8 @@ export class School {
         );
 
         if (tour.totalLength > 1e-3) {
-            const cruiseRate = (minSpeed + (maxSpeed - minSpeed) * 0.42) * scale;
+            const compactPace = isBg ? clamp(tour.totalLength / 260, 0.55, 1.0) : 1.0;
+            const cruiseRate = (minSpeed + (maxSpeed - minSpeed) * 0.42) * scale * compactPace;
             let nextOffset = this.tourOffset[fishIndex] + cruiseRate * this.tourDirection[fishIndex] * catchupFactor * deltaTime;
             nextOffset %= tour.totalLength;
             if (nextOffset < 0) nextOffset += tour.totalLength;
@@ -687,7 +693,9 @@ export class School {
         }
 
         if (distTarget > 2.0) {
-            const pursuitGain = (2.2 + clamp(distTarget / (85 * scale), 0, 2.4)) * focusScalar * focusScalar;
+            // Keep compact features (stars, highlights, faces) anchored firmly against surrounding separation forces.
+            const compactHold = isBg && tour.totalLength > 1e-3 && tour.totalLength < 260 ? 1.35 : 1.0;
+            const pursuitGain = (2.2 + clamp(distTarget / (85 * scale), 0, 2.4)) * compactHold * focusScalar * focusScalar;
             this.addLimitedSteer(
                 (dxTarget / distTarget) * maxSpeedScaled * this.catchupBoost[fishIndex],
                 (dyTarget / distTarget) * maxSpeedScaled * this.catchupBoost[fishIndex],
@@ -741,7 +749,8 @@ export class School {
         }
 
         const localEdt = rf.edt[cellIdx];
-        const wallBuffer = Math.max(24, 42 * scale);
+        // Match koi turning radius (~40*scale) so free-swimming fish turn back before overshooting region edges.
+        const wallBuffer = Math.max(24, 40 * scale);
         if (localEdt < wallBuffer) {
             const edtAt = (c: number, r: number): number => {
                 if (c < 0 || c >= rf.cols || r < 0 || r >= rf.rows) return 0;
@@ -777,14 +786,14 @@ export class School {
                 ty * maxSpeedScaled,
                 velX,
                 velY,
-                maxForce * coherency * 0.85 * focusScalar
+                maxForce * coherency * 1.05 * focusScalar
             );
         }
 
         const dxHome = this.homeX[fishIndex] - headX;
         const dyHome = this.homeY[fishIndex] - headY;
         const distHome = Math.hypot(dxHome, dyHome);
-        const roamRadius = Math.max(145, 240 * scale);
+        const roamRadius = Math.max(135, 220 * scale);
         if (distHome > roamRadius) {
             const excess = clamp((distHome - roamRadius) / roamRadius, 0, 1.0);
             this.addLimitedSteer(
