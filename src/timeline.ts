@@ -1,6 +1,15 @@
 import { TIMELINE_PARAMETERS } from "./constants";
+import { formatCompactNumber } from "./math";
 import type { FishConfig, TimelineCurve, TimelineParameterKey, TrackTimeline } from "./types";
 
+const DEFAULT_TRACK_DURATION_S = 4.0;
+const MIN_TRACK_DURATION_S = 0.1;
+const DEFAULT_VALUE_EPSILON = 1e-4;
+const EXPONENTIAL_DECAY_POWER = 10;
+
+/**
+ * Evaluates and serializes animated parameter tracks for the simulation config.
+ */
 export class TimelineController {
     private tracks: Record<TimelineParameterKey, TrackTimeline>;
 
@@ -12,7 +21,7 @@ export class TimelineController {
                 curve: "none",
                 startValue: value,
                 endValue: value,
-                duration: 4.0,
+                duration: DEFAULT_TRACK_DURATION_S,
                 elapsed: 0
             };
         }
@@ -45,7 +54,7 @@ export class TimelineController {
                     curve: "none",
                     startValue: value,
                     endValue: value,
-                    duration: 4.0,
+                    duration: DEFAULT_TRACK_DURATION_S,
                     elapsed: 0
                 };
                 continue;
@@ -61,26 +70,24 @@ export class TimelineController {
                 curve: this.decodeCurveCode(parts[3]),
                 startValue,
                 endValue,
-                duration: Math.max(0.1, duration),
+                duration: Math.max(MIN_TRACK_DURATION_S, duration),
                 elapsed: 0
             };
         }
     }
 
     public writeToUrlParams(params: URLSearchParams): void {
-        const formatCompact = (value: number): string => Number(value.toFixed(3)).toString();
-
         for (const param of TIMELINE_PARAMETERS) {
             const track = this.tracks[param.key];
             if (track.curve === "none") {
-                if (Math.abs(track.startValue - param.defaultValue) < 1e-4) continue;
-                params.set(param.token, formatCompact(track.startValue));
+                if (Math.abs(track.startValue - param.defaultValue) < DEFAULT_VALUE_EPSILON) continue;
+                params.set(param.token, formatCompactNumber(track.startValue));
                 continue;
             }
             const code = this.encodeCurveCode(track.curve);
             params.set(
                 param.token,
-                `${formatCompact(track.startValue)}_${formatCompact(track.endValue)}_${formatCompact(track.duration)}_${code}`
+                `${formatCompactNumber(track.startValue)}_${formatCompactNumber(track.endValue)}_${formatCompactNumber(track.duration)}_${code}`
             );
         }
     }
@@ -105,7 +112,7 @@ export class TimelineController {
             return progress * progress * (3.0 - 2.0 * progress);
         }
         if (curve === "exponential") {
-            return progress >= 1.0 ? 1.0 : 1.0 - Math.pow(2, -10 * progress);
+            return progress >= 1.0 ? 1.0 : 1.0 - Math.pow(2, -EXPONENTIAL_DECAY_POWER * progress);
         }
         return progress;
     }

@@ -1,3 +1,10 @@
+export const LUMA_WEIGHT_R = 0.299;
+export const LUMA_WEIGHT_G = 0.587;
+export const LUMA_WEIGHT_B = 0.114;
+
+export const OKLAB_LUMA_WEIGHT = 1.6;
+export const OKLAB_CHROMA_WEIGHT = 1.8;
+
 export function clamp(value: number, min: number, max: number): number {
     if (value < min) return min;
     if (value > max) return max;
@@ -9,9 +16,18 @@ export function lerp(start: number, end: number, t: number): number {
 }
 
 export function wrapAngle(angle: number): number {
-    while (angle > Math.PI) angle -= Math.PI * 2;
-    while (angle < -Math.PI) angle += Math.PI * 2;
+    const twoPi = Math.PI * 2;
+    while (angle > Math.PI) angle -= twoPi;
+    while (angle < -Math.PI) angle += twoPi;
     return angle;
+}
+
+export function formatCompactNumber(value: number, maxDecimals = 3): string {
+    return Number(value.toFixed(maxDecimals)).toString();
+}
+
+export function rgbToLuma(r: number, g: number, b: number): number {
+    return LUMA_WEIGHT_R * r + LUMA_WEIGHT_G * g + LUMA_WEIGHT_B * b;
 }
 
 export function hexToRgbNormalized(hex: string): [number, number, number] {
@@ -29,7 +45,9 @@ export function rgbChroma(r: number, g: number, b: number): number {
     const max = Math.max(r, g, b);
     const min = Math.min(r, g, b);
     const lightness = (max + min) * 0.5;
-    if (lightness > 240 || lightness < 15) return 0;
+    const minChromaLuma = 15;
+    const maxChromaLuma = 240;
+    if (lightness > maxChromaLuma || lightness < minChromaLuma) return 0;
     return max - min;
 }
 
@@ -53,8 +71,31 @@ export function rgbNormalizedToOklab(r: number, g: number, b: number): [number, 
     ];
 }
 
+/**
+ * Computes weighted squared color distance in OKLab space.
+ * Higher lightness weight helped preserve low-contrast subjects in testing.
+ */
+export function oklabDistanceSq(
+    l0: number,
+    a0: number,
+    b0: number,
+    l1: number,
+    a1: number,
+    b1: number
+): number {
+    const dL = l0 - l1;
+    const dA = a0 - a1;
+    const dB = b0 - b1;
+    return OKLAB_LUMA_WEIGHT * dL * dL + OKLAB_CHROMA_WEIGHT * (dA * dA + dB * dB);
+}
+
+/**
+ * Applies a separable 5-tap binomial blur to a 2D float grid in place.
+ */
 export function blurFloatGrid(grid: Float32Array, cols: number, rows: number, passes: number): void {
     const temp = new Float32Array(grid.length);
+    const invWeightSum = 1 / 16;
+
     for (let pass = 0; pass < passes; pass++) {
         for (let r = 0; r < rows; r++) {
             const row = r * cols;
@@ -65,7 +106,7 @@ export function blurFloatGrid(grid: Float32Array, cols: number, rows: number, pa
                     6 * grid[row + c] +
                     4 * grid[row + Math.min(cols - 1, c + 1)] +
                     grid[row + Math.min(cols - 1, c + 2)]
-                ) / 16;
+                ) * invWeightSum;
             }
         }
         for (let r = 0; r < rows; r++) {
@@ -81,7 +122,7 @@ export function blurFloatGrid(grid: Float32Array, cols: number, rows: number, pa
                     6 * temp[r2 + c] +
                     4 * temp[r3 + c] +
                     temp[r4 + c]
-                ) / 16;
+                ) * invWeightSum;
             }
         }
     }

@@ -10,6 +10,7 @@ import {
     INPUT_DEBOUNCE_MS,
     TIMELINE_PARAMETERS
 } from "./constants";
+import { formatCompactNumber } from "./math";
 import type { TimelineController } from "./timeline";
 import type {
     AssetMode,
@@ -37,6 +38,9 @@ const SLIDER_BINDINGS: readonly SliderBinding[] = [
 
 const MODE_TO_SHORT: Record<AssetMode, string> = { image: "i", text: "t", composite: "c" };
 const SHORT_TO_MODE: Record<string, AssetMode> = { i: "image", t: "text", c: "composite" };
+const DEFAULT_TEXT_VALUE = "KOI";
+const SHARE_FEEDBACK_MS = 2200;
+const FLOAT_PARAM_EPSILON = 1e-3;
 
 function decodeImageParam(raw: string): string {
     if (raw.startsWith("http://") || raw.startsWith("https://")) return raw;
@@ -121,11 +125,13 @@ export class PondUI {
         }
     }
 
+    /**
+     * Builds a compact share URL that encodes only non-default settings and active tracks.
+     */
     public buildShareUrl(): string {
         this.syncAllDomTracksToTimeline();
         const settings = this.readSpawnSettings();
         const params = new URLSearchParams();
-        const formatCompact = (value: number): string => Number(value.toFixed(3)).toString();
 
         params.set("v", "1");
 
@@ -143,24 +149,24 @@ export class PondUI {
             if (settings.backgroundCount !== DEFAULT_BACKGROUND_COUNT) {
                 params.set("b", String(settings.backgroundCount));
             }
-            if (Math.abs(settings.backgroundScale - DEFAULT_BACKGROUND_SCALE) > 1e-3) {
-                params.set("x", formatCompact(settings.backgroundScale));
+            if (Math.abs(settings.backgroundScale - DEFAULT_BACKGROUND_SCALE) > FLOAT_PARAM_EPSILON) {
+                params.set("x", formatCompactNumber(settings.backgroundScale));
             }
         }
 
         if (hasText) {
             const trimmedText = settings.textValue.trim();
-            if (trimmedText && trimmedText !== "KOI") {
+            if (trimmedText && trimmedText !== DEFAULT_TEXT_VALUE) {
                 params.set("t", trimmedText);
             }
-            if (Math.abs(settings.textSizeMultiplier - DEFAULT_TEXT_SIZE_MULTIPLIER) > 1e-3) {
-                params.set("g", formatCompact(settings.textSizeMultiplier));
+            if (Math.abs(settings.textSizeMultiplier - DEFAULT_TEXT_SIZE_MULTIPLIER) > FLOAT_PARAM_EPSILON) {
+                params.set("g", formatCompactNumber(settings.textSizeMultiplier));
             }
             if (settings.foregroundCount !== DEFAULT_FOREGROUND_COUNT) {
                 params.set("f", String(settings.foregroundCount));
             }
-            if (Math.abs(settings.foregroundScale - DEFAULT_FOREGROUND_SCALE) > 1e-3) {
-                params.set("z", formatCompact(settings.foregroundScale));
+            if (Math.abs(settings.foregroundScale - DEFAULT_FOREGROUND_SCALE) > FLOAT_PARAM_EPSILON) {
+                params.set("z", formatCompactNumber(settings.foregroundScale));
             }
             if (settings.textColorMode === "gradient") {
                 params.set("o", "g");
@@ -273,13 +279,8 @@ export class PondUI {
         const endPicker = this.getInput("picker-grad-end");
         if (gradEnd && endPicker) endPicker.value = normalizeHex(gradEnd);
 
-        const randomSpawn = this.getInput("check-randomSpawn");
-        if (params.get("r") === "1" && randomSpawn) randomSpawn.checked = true;
-        if (params.get("r") === "0" && randomSpawn) randomSpawn.checked = false;
-
-        const adaptiveSizing = this.getInput("check-adaptiveSizing");
-        if (params.get("d") === "0" && adaptiveSizing) adaptiveSizing.checked = false;
-        if (params.get("d") === "1" && adaptiveSizing) adaptiveSizing.checked = true;
+        this.applyBooleanParam(params, "r", "check-randomSpawn");
+        this.applyBooleanParam(params, "d", "check-adaptiveSizing");
 
         for (const slider of SLIDER_BINDINGS) {
             const raw = params.get(slider.token);
@@ -415,7 +416,7 @@ export class PondUI {
                 button.textContent = defaultLabel;
                 button.classList.remove("copied");
                 this.shareFeedbackTimer = null;
-            }, 2200);
+            }, SHARE_FEEDBACK_MS);
         };
 
         button.addEventListener("click", () => {
@@ -442,6 +443,13 @@ export class PondUI {
             const collapsed = configPanel.classList.toggle("collapsed");
             toggleButton.textContent = collapsed ? "▶" : "◀";
         });
+    }
+
+    private applyBooleanParam(params: URLSearchParams, token: string, inputId: string): void {
+        const raw = params.get(token);
+        const input = this.getInput(inputId);
+        if (!input || (raw !== "0" && raw !== "1")) return;
+        input.checked = raw === "1";
     }
 
     private getInput(id: string): HTMLInputElement | null {

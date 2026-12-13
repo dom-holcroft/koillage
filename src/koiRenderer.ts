@@ -22,6 +22,7 @@ const BODY_SLICES = 16;
 const TAIL_CAP_STEPS = 6;
 const CAUDAL_SLICES = 8;
 const DORSAL_SLICES = 8;
+const SHADOW_OFFSET: [number, number] = [6.0, 10.0];
 
 const SHARED_VERTEX_SHADER = `#version 300 es
 precision highp float;
@@ -424,6 +425,9 @@ const SHADOW_PROGRAM = new GlProgram({
     fragment: SHADOW_FRAGMENT_SHADER
 });
 
+/**
+ * Builds the shared instanced koi mesh template for fins, body ribbon, end caps, and dorsal fin.
+ */
 function buildKoiTemplateGeometry(): Geometry {
     const parts: number[] = [];
     const params: number[] = [];
@@ -444,61 +448,47 @@ function buildKoiTemplateGeometry(): Geometry {
         indices.push(v0, v1, v2, v0, v2, v3);
     };
 
+    const pushStrip = (part: number, slices: number, sideA: number, sideB: number): void => {
+        const start = parts.length;
+        for (let i = 0; i <= slices; i++) {
+            const t = i / slices;
+            pushVertex(part, t, sideA, 0, 0);
+            pushVertex(part, t, sideB, 0, 0);
+        }
+        for (let i = 0; i < slices; i++) {
+            const base = start + i * 2;
+            indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+        }
+    };
+
+    const pushFanCap = (
+        part: number,
+        steps: number,
+        tPos: number,
+        centerMode: number,
+        centerFlag: number,
+        rimMode: number
+    ): void => {
+        const center = pushVertex(part, tPos, 0, centerMode, centerFlag);
+        const rimStart = parts.length;
+        for (let i = 0; i <= steps; i++) {
+            pushVertex(part, tPos, -1 + (2 * i) / steps, rimMode, 0);
+        }
+        for (let i = 0; i < steps; i++) {
+            indices.push(center, rimStart + i, rimStart + i + 1);
+        }
+    };
+
     pushQuad(PART_PECTORAL, -1);
     pushQuad(PART_PECTORAL, 1);
     pushQuad(PART_VENTRAL, -1);
     pushQuad(PART_VENTRAL, 1);
 
-    const caudalStart = parts.length;
-    for (let i = 0; i <= CAUDAL_SLICES; i++) {
-        const t = i / CAUDAL_SLICES;
-        pushVertex(PART_CAUDAL, t, -1, 0, 0);
-        pushVertex(PART_CAUDAL, t, 1, 0, 0);
-    }
-    for (let i = 0; i < CAUDAL_SLICES; i++) {
-        const cL = caudalStart + i * 2;
-        indices.push(cL, cL + 1, cL + 2, cL + 1, cL + 3, cL + 2);
-    }
-
-    const snoutCenter = pushVertex(PART_BODY, 0, 0, 1, 1);
-    const snoutRimStart = parts.length;
-    for (let i = 0; i <= SNOUT_STEPS; i++) {
-        pushVertex(PART_BODY, 0, -1 + (2 * i) / SNOUT_STEPS, 1, 0);
-    }
-    for (let i = 0; i < SNOUT_STEPS; i++) {
-        indices.push(snoutCenter, snoutRimStart + i, snoutRimStart + i + 1);
-    }
-
-    const bodyStart = parts.length;
-    for (let i = 0; i <= BODY_SLICES; i++) {
-        const t = i / BODY_SLICES;
-        pushVertex(PART_BODY, t, -1, 0, 0);
-        pushVertex(PART_BODY, t, 1, 0, 0);
-    }
-    for (let i = 0; i < BODY_SLICES; i++) {
-        const cL = bodyStart + i * 2;
-        indices.push(cL, cL + 1, cL + 2, cL + 1, cL + 3, cL + 2);
-    }
-
-    const tailCapCenter = pushVertex(PART_BODY, 1, 0, 3, 0);
-    const tailCapStart = parts.length;
-    for (let i = 0; i <= TAIL_CAP_STEPS; i++) {
-        pushVertex(PART_BODY, 1, -1 + (2 * i) / TAIL_CAP_STEPS, 2, 0);
-    }
-    for (let i = 0; i < TAIL_CAP_STEPS; i++) {
-        indices.push(tailCapCenter, tailCapStart + i, tailCapStart + i + 1);
-    }
-
-    const dorsalStart = parts.length;
-    for (let i = 0; i <= DORSAL_SLICES; i++) {
-        const t = i / DORSAL_SLICES;
-        pushVertex(PART_DORSAL, t, 0, 0, 0);
-        pushVertex(PART_DORSAL, t, 1, 0, 0);
-    }
-    for (let i = 0; i < DORSAL_SLICES; i++) {
-        const c0 = dorsalStart + i * 2;
-        indices.push(c0, c0 + 1, c0 + 2, c0 + 1, c0 + 3, c0 + 2);
-    }
+    pushStrip(PART_CAUDAL, CAUDAL_SLICES, -1, 1);
+    pushFanCap(PART_BODY, SNOUT_STEPS, 0, 1, 1, 1);
+    pushStrip(PART_BODY, BODY_SLICES, -1, 1);
+    pushFanCap(PART_BODY, TAIL_CAP_STEPS, 1, 3, 0, 2);
+    pushStrip(PART_DORSAL, DORSAL_SLICES, 0, 1);
 
     return new Geometry({
         attributes: {
@@ -510,6 +500,9 @@ function buildKoiTemplateGeometry(): Geometry {
     });
 }
 
+/**
+ * Renders the full koi school in two instanced WebGL2 draw calls (shadow pass and body pass).
+ */
 export class KoiRenderer {
     public readonly container = new Container();
 
@@ -529,30 +522,8 @@ export class KoiRenderer {
         this.dataTexture = new Texture({ source: this.dataSource });
 
         const blendState = State.for2d();
-
-        const shadowShader = new Shader({
-            glProgram: SHADOW_PROGRAM,
-            resources: {
-                uFishDataTex: this.dataTexture.source,
-                koiUniforms: {
-                    uUnitScale: { value: BODY_UNIT_SCALE, type: "f32" },
-                    uShadowOffset: { value: [6.0, 10.0], type: "vec2<f32>" },
-                    uIsShadowPass: { value: 1.0, type: "f32" }
-                }
-            }
-        });
-
-        const koiShader = new Shader({
-            glProgram: KOI_PROGRAM,
-            resources: {
-                uFishDataTex: this.dataTexture.source,
-                koiUniforms: {
-                    uUnitScale: { value: BODY_UNIT_SCALE, type: "f32" },
-                    uShadowOffset: { value: [0.0, 0.0], type: "vec2<f32>" },
-                    uIsShadowPass: { value: 0.0, type: "f32" }
-                }
-            }
-        });
+        const shadowShader = this.createPassShader(SHADOW_PROGRAM, SHADOW_OFFSET, true);
+        const koiShader = this.createPassShader(KOI_PROGRAM, [0.0, 0.0], false);
 
         this.shadowMesh = new Mesh({ geometry: this.geometry, shader: shadowShader, state: blendState });
         this.koiMesh = new Mesh({ geometry: this.geometry, shader: koiShader, state: blendState });
@@ -594,6 +565,20 @@ export class KoiRenderer {
 
         oldTexture.destroy(false);
         oldSource.destroy();
+    }
+
+    private createPassShader(program: GlProgram, shadowOffset: [number, number], isShadowPass: boolean): Shader {
+        return new Shader({
+            glProgram: program,
+            resources: {
+                uFishDataTex: this.dataTexture.source,
+                koiUniforms: {
+                    uUnitScale: { value: BODY_UNIT_SCALE, type: "f32" },
+                    uShadowOffset: { value: shadowOffset, type: "vec2<f32>" },
+                    uIsShadowPass: { value: isShadowPass ? 1.0 : 0.0, type: "f32" }
+                }
+            }
+        });
     }
 
     private createDataSource(buffer: Float32Array, rows: number): BufferImageSource {

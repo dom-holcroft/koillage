@@ -17,6 +17,8 @@ import { TimelineController } from "./timeline";
 import type { AnalysisResult, FieldGrid, FishConfig } from "./types";
 import { PondUI } from "./ui";
 
+const NOMINAL_FPS = 60.0;
+
 export class Pond {
     private app!: Application;
     private school = new School();
@@ -77,38 +79,32 @@ export class Pond {
 
         this.lastAnalysis = analysis;
         this.fieldGrid = analysis.fieldGrid;
-        this.timeline.resetAll();
-        this.timeline.advance(0, this.config);
-        this.school.spawn(
-            analysis.seeds,
-            this.config,
-            analysis.fieldGrid.virtualWidth,
-            analysis.fieldGrid.virtualHeight,
-            settings.randomSpawn
-        );
-        this.renderer.sync(this.school);
+        this.spawnFromAnalysis(analysis, settings.randomSpawn);
     }
 
     public replayAnimation(): void {
         if (!this.lastAnalysis) return;
         this.ui.syncAllDomTracksToTimeline();
+        const settings = this.ui.readSpawnSettings();
+        this.spawnFromAnalysis(this.lastAnalysis, settings.randomSpawn);
+    }
+
+    private spawnFromAnalysis(analysis: AnalysisResult, randomSpawn: boolean): void {
         this.timeline.resetAll();
         this.timeline.advance(0, this.config);
         this.ui.updateLiveValues(this.config);
-
-        const settings = this.ui.readSpawnSettings();
         this.school.spawn(
-            this.lastAnalysis.seeds,
+            analysis.seeds,
             this.config,
-            this.lastAnalysis.fieldGrid.virtualWidth,
-            this.lastAnalysis.fieldGrid.virtualHeight,
-            settings.randomSpawn
+            analysis.fieldGrid.virtualWidth,
+            analysis.fieldGrid.virtualHeight,
+            randomSpawn
         );
         this.renderer.sync(this.school);
     }
 
     private tick(deltaTime: number): void {
-        const deltaSeconds = deltaTime / 60.0;
+        const deltaSeconds = deltaTime / NOMINAL_FPS;
         this.timeline.advance(deltaSeconds, this.config);
         this.ui.updateLiveValues(this.config);
 
