@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  base: '/koillage/', 
+  base: './',
   build: {
     outDir: 'dist',
   }

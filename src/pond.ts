@@ -1,485 +1,194 @@
 import { Application } from "pixi.js";
-import { Fish, type SegmentBlueprint, type FishConfig } from "./fish";
-import { Vector2D } from "./vector";
-import { ImageProcessor } from "./imageProcessor";
-
-interface TrackTimeline {
-    curve: 'none' | 'linear' | 'cubic' | 'exponential';
-    startVal: number;
-    endVal: number;
-    duration: number;
-    elapsed: number;
-}
+import {
+    BACKGROUND_COLOR_HEX,
+    DEFAULT_FISH_CONFIG,
+    DEFAULT_VIRTUAL_HEIGHT,
+    DEFAULT_VIRTUAL_WIDTH,
+    MAX_ZOOM,
+    MIN_ZOOM,
+    PAN_SPRING_RATE,
+    WHEEL_ZOOM_SENSITIVITY
+} from "./constants";
+import { analyzeScene } from "./imageAnalysis";
+import { KoiRenderer } from "./koiRenderer";
+import { clamp } from "./math";
+import { School } from "./school";
+import { TimelineController } from "./timeline";
+import type { AnalysisResult, FieldGrid, FishConfig } from "./types";
+import { PondUI } from "./ui";
 
 export class Pond {
     private app!: Application;
-    private fishSchool: Fish[] = [];
-    private mouse: Vector2D = new Vector2D(0, 0);
-    private runtimeZoom: number = 1.0;
-    private defaultBlueprint: SegmentBlueprint[] = [];
-    public fieldGrid!: { bgAngles: Float32Array; bgDistances: Float32Array; fgAngles: Float32Array; fgDistances: Float32Array; cols: number; rows: number; virtualW: number; virtualH: number };
+    private school = new School();
+    private renderer!: KoiRenderer;
+    private config: FishConfig = { ...DEFAULT_FISH_CONFIG };
+    private timeline = new TimelineController(this.config);
+    private ui = new PondUI(
+        this.timeline,
+        () => {
+            this.respawnSchool().catch((error) => console.error("Respawn failed:", error));
+        },
+        () => {
+            this.replayAnimation();
+        }
+    );
 
-    // Layout tracking elements cache for tracking accurate mouse events across transformation
+    private fieldGrid: FieldGrid | null = null;
+    private lastAnalysis: AnalysisResult | null = null;
+    private spawnVersion = 0;
 
-    private currentScale: number = 1.0;
-    private currentOffsetX: number = 0;
-    private currentOffsetY: number = 0;
+    private zoom = 1.0;
+    private panX = 0;
+    private panY = 0;
+    private isDragging = false;
+    private lastPointerX = 0;
+    private lastPointerY = 0;
+    private lastTouchDistance = 0;
 
-    // --- ADD THESE INTERACTION STATE FIELDS ---
-    private panX: number = 0;
-    private panY: number = 0;
-    private isDragging: boolean = false;
-    private lastPointerX: number = 0;
-    private lastPointerY: number = 0;
-    private lastTouchDist: number = 0;
-
-    private fishConfig: FishConfig = {
-        visualRange: 45.0,
-        protectedRange: 20.0,
-        separationWeight: 1.6,
-        alignmentWeight: 0.6,
-        cohesionWeight: 1.35,
-        maxSpeed: 8.0,
-        minSpeed: 3.0,
-        maxForce: 0.05,
-        noiseScale: 0.12,
-        latencyInterval: 4,
-        affinityStrength: 50.0,
-        mosaicFocus: 0.0
-    };
-
-    private timelines: { [key: string]: TrackTimeline } = {};
-
-    private readonly tokenMap: { [key: string]: string } = {
-        visualRange: 'v', protectedRange: 'p', separationWeight: 'w',
-        alignmentWeight: 'a', cohesionWeight: 'c', maxSpeed: 's',
-        minSpeed: 'n', affinityStrength: 'y', mosaicFocus: 'k'
-    };
-
-    constructor() {
-        this.mouse.set(window.innerWidth / 2, window.innerHeight / 2);
-
-        Object.keys(this.tokenMap).forEach(key => {
-            this.timelines[key] = { curve: 'none', startVal: this.fishConfig[key as keyof FishConfig], endVal: this.fishConfig[key as keyof FishConfig], duration: 4.0, elapsed: 0 };
-        });
-    }
-
-    public async init() {
+    public async init(): Promise<void> {
         this.app = new Application();
         await this.app.init({
             antialias: true,
             resizeTo: window,
-            backgroundColor: 0x0b131a
+            backgroundColor: BACKGROUND_COLOR_HEX
         });
         document.body.appendChild(this.app.canvas);
 
-        const totalSegments = 12;
-        const biologicalWidths = [12.5, 14.5, 15.0, 14.8, 13.5, 11.5, 9.0, 7.0, 5.5, 3.5, 2.5, 1.0];
-
-        for (let i = 0; i < totalSegments; i++) {
-            const factor = i / (totalSegments - 1);
-            this.defaultBlueprint.push({
-                jointSpacing: 12,
-                bodyWidth: biologicalWidths[i],
-                maxAngle: 0.12 + factor * (0.28 - 0.12)
-            });
-        }
+        this.renderer = new KoiRenderer();
+        this.app.stage.addChild(this.renderer.container);
 
         const urlParams = new URLSearchParams(window.location.search);
+        this.timeline.loadFromUrlParams(urlParams);
+        this.ui.init(urlParams);
 
-        Object.entries(this.tokenMap).forEach(([key, token]) => {
-            if (urlParams.has(token)) {
-                const rawQuadruplet = urlParams.get(token)!;
-                const parts = rawQuadruplet.split(',');
-
-                if (parts.length === 2) {
-                    const constantVal = parseFloat(parts[0]);
-                    this.timelines[key] = { curve: 'none', startVal: constantVal, endVal: constantVal, duration: 4.0, elapsed: 0 };
-                } else if (parts.length === 4) {
-                    const s = parseFloat(parts[0]);
-                    const e = parseFloat(parts[1]);
-                    const d = parseFloat(parts[2]);
-                    const cShort = parts[3];
-
-                    let curve: 'none' | 'linear' | 'cubic' | 'exponential' = 'none';
-                    if (cShort === 'l') curve = 'linear';
-                    else if (cShort === 'c') curve = 'cubic';
-                    else if (cShort === 'e') curve = 'exponential';
-
-                    this.timelines[key] = { curve, startVal: s, endVal: e, duration: d, elapsed: 0 };
-                }
-            }
-        });
-
-        if (urlParams.has("m")) (document.getElementById('asset-mode-select') as HTMLSelectElement).value = urlParams.get("m")!;
-        if (urlParams.has("o")) (document.getElementById('text-color-style-select') as HTMLSelectElement).value = urlParams.get("o")!;
-        if (urlParams.has("t")) (document.getElementById('input-text-string') as HTMLInputElement).value = decodeURIComponent(urlParams.get("t")!);
-        if (urlParams.has("i")) (document.getElementById('input-image-url') as HTMLInputElement).value = atob(urlParams.get("i")!);
-        if (urlParams.get("r") === "1") (document.getElementById('check-randomSpawn') as HTMLInputElement).checked = true;
-
-        const elementsMap = { b: "slide-bgCount", x: "slide-bgScale", f: "slide-fgCount", z: "slide-fgScale", g: "slide-fontSize" };
-        Object.entries(elementsMap).forEach(([token, id]) => {
-            if (urlParams.has(token)) {
-                const el = document.getElementById(id) as HTMLInputElement;
-                const textEl = document.getElementById(`val-${id.split('-')[1]}`);
-                if (el) {
-                    el.value = urlParams.get(token)!;
-                    if (textEl) textEl.textContent = parseFloat(el.value).toFixed(id.includes('Scale') || id.includes('Size') ? 2 : 0);
-                }
-            }
-        });
-
-        Object.keys(this.tokenMap).forEach(key => this.syncTimelineStateToDOM(key));
-
-        await this.respSchoolWithSliders();
-        this.setupListeners();
-        this.setupSliders();
-        this.setupMnemonicShareEngine();
-
-        window.addEventListener('timeline-control-update', (e: any) => {
-            this.syncDOMStateToTimeline(e.detail.key);
-        });
+        await this.respawnSchool();
+        this.bindViewportInteractions();
 
         this.app.ticker.add((ticker) => this.tick(ticker.deltaTime));
     }
 
-    private syncTimelineStateToDOM(key: string) {
-        const track = this.timelines[key];
-        if (!track) return;
+    public async respawnSchool(): Promise<void> {
+        const version = ++this.spawnVersion;
+        this.ui.syncAllDomTracksToTimeline();
+        const settings = this.ui.readSpawnSettings();
 
-        const cacheInput = document.getElementById(`cache-${key}-curve`) as HTMLInputElement;
-        if (cacheInput) cacheInput.value = track.curve;
+        const analysis = await analyzeScene(settings);
+        if (version !== this.spawnVersion) return;
 
-        const btn = document.getElementById(`btn-${key}-${track.curve}`);
-        if (btn) {
-            const block = document.getElementById(`block-${key}`);
-            if (block) block.querySelectorAll('.curve-btn').forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
+        this.lastAnalysis = analysis;
+        this.fieldGrid = analysis.fieldGrid;
+        this.timeline.resetAll();
+        this.timeline.advance(0, this.config);
+        this.school.spawn(
+            analysis.seeds,
+            this.config,
+            analysis.fieldGrid.virtualWidth,
+            analysis.fieldGrid.virtualHeight,
+            settings.randomSpawn
+        );
+        this.renderer.sync(this.school);
+    }
+
+    public replayAnimation(): void {
+        if (!this.lastAnalysis) return;
+        this.ui.syncAllDomTracksToTimeline();
+        this.timeline.resetAll();
+        this.timeline.advance(0, this.config);
+        this.ui.updateLiveValues(this.config);
+
+        const settings = this.ui.readSpawnSettings();
+        this.school.spawn(
+            this.lastAnalysis.seeds,
+            this.config,
+            this.lastAnalysis.fieldGrid.virtualWidth,
+            this.lastAnalysis.fieldGrid.virtualHeight,
+            settings.randomSpawn
+        );
+        this.renderer.sync(this.school);
+    }
+
+    private tick(deltaTime: number): void {
+        const deltaSeconds = deltaTime / 60.0;
+        this.timeline.advance(deltaSeconds, this.config);
+        this.ui.updateLiveValues(this.config);
+
+        const virtualWidth = this.fieldGrid?.virtualWidth ?? DEFAULT_VIRTUAL_WIDTH;
+        const virtualHeight = this.fieldGrid?.virtualHeight ?? DEFAULT_VIRTUAL_HEIGHT;
+
+        if (!this.isDragging) {
+            const spring = Math.min(1.0, PAN_SPRING_RATE * deltaTime);
+            this.panX -= this.panX * spring;
+            this.panY -= this.panY * spring;
         }
 
-        const lblStart = document.getElementById(`lbl-${key}-start`);
-        const fieldEnd = document.getElementById(`field-${key}-end`);
-        const fieldDur = document.getElementById(`field-${key}-dur`);
+        const fitScale = Math.min(window.innerWidth / virtualWidth, window.innerHeight / virtualHeight);
+        const stageScale = fitScale * this.zoom;
+        const offsetX = (window.innerWidth - virtualWidth * stageScale) * 0.5 + this.panX;
+        const offsetY = (window.innerHeight - virtualHeight * stageScale) * 0.5 + this.panY;
 
-        if (track.curve === 'none') {
-            if (lblStart) lblStart.textContent = "Constant";
-            if (fieldEnd) fieldEnd.style.display = "none";
-            if (fieldDur) fieldDur.style.display = "none";
-        } else {
-            if (lblStart) lblStart.textContent = "Start Val";
-            if (fieldEnd) fieldEnd.style.display = "flex";
-            if (fieldDur) fieldDur.style.display = "flex";
-        }
+        this.app.stage.scale.set(stageScale);
+        this.app.stage.position.set(offsetX, offsetY);
 
-        const inputStart = document.getElementById(`input-${key}-start`) as HTMLInputElement;
-        const inputEnd = document.getElementById(`input-${key}-end`) as HTMLInputElement;
-        const inputDur = document.getElementById(`input-${key}-dur`) as HTMLInputElement;
+        if (!this.fieldGrid) return;
 
-        if (inputStart) inputStart.value = track.startVal.toString();
-        if (inputEnd) inputEnd.value = track.endVal.toString();
-        if (inputDur) inputDur.value = track.duration.toString();
+        this.school.step(deltaTime, this.config, this.fieldGrid);
+        this.renderer.sync(this.school);
     }
 
-    private syncDOMStateToTimeline(key: string) {
-        const cacheEl = document.getElementById(`cache-${key}-curve`) as HTMLInputElement;
-        if (!cacheEl) return;
+    private bindViewportInteractions(): void {
+        const isControlEvent = (target: EventTarget | null): boolean =>
+            target instanceof HTMLElement && Boolean(target.closest("#config-view, #floating-controls"));
 
-        const curve = cacheEl.value as any;
-        const startVal = parseFloat((document.getElementById(`input-${key}-start`) as HTMLInputElement).value || "0");
-        const endVal = parseFloat((document.getElementById(`input-${key}-end`) as HTMLInputElement).value || "0");
-        const duration = parseFloat((document.getElementById(`input-${key}-dur`) as HTMLInputElement).value || "4.0");
+        window.addEventListener(
+            "wheel",
+            (event) => {
+                if (isControlEvent(event.target)) return;
+                this.zoom = clamp(this.zoom - event.deltaY * WHEEL_ZOOM_SENSITIVITY, MIN_ZOOM, MAX_ZOOM);
+            },
+            { passive: true }
+        );
 
-        this.timelines[key] = { curve, startVal, endVal, duration, elapsed: 0 };
-    }
-
-    public async respawnSchool() {
-        await this.respSchoolWithSliders();
-    }
-
-    private async respSchoolWithSliders() {
-        for (const fish of this.fishSchool) {
-            this.app.stage.removeChild(fish.pixiMesh);
-            fish.pixiMesh.destroy({ children: true, texture: false });
-        }
-        this.fishSchool = [];
-
-        const mode = (document.getElementById('asset-mode-select') as HTMLSelectElement).value;
-        const textVal = (document.getElementById('input-text-string') as HTMLInputElement).value;
-        const imgVal = (document.getElementById('input-image-url') as HTMLInputElement).value;
-        const colorMode = (document.getElementById('text-color-style-select') as HTMLSelectElement).value;
-        const gradStart = (document.getElementById('picker-grad-start') as HTMLInputElement).value;
-        const gradEnd = (document.getElementById('picker-grad-end') as HTMLInputElement).value;
-
-        const bgCount = parseInt((document.getElementById('slide-bgCount') as HTMLInputElement)?.value || "1200");
-        const fgCount = parseInt((document.getElementById('slide-fgCount') as HTMLInputElement)?.value || "600");
-        const bgScale = parseFloat((document.getElementById('slide-bgScale') as HTMLInputElement)?.value || "0.38");
-        const fgScale = parseFloat((document.getElementById('slide-fgScale') as HTMLInputElement)?.value || "0.22");
-        const textSizeMultiplier = parseFloat((document.getElementById('slide-fontSize') as HTMLInputElement)?.value || "1.00");
-        const randomSpawnActive = (document.getElementById('check-randomSpawn') as HTMLInputElement).checked;
-
-        Object.keys(this.tokenMap).forEach(key => this.syncDOMStateToTimeline(key));
-
-        const source = {
-            type: mode,
-            value: imgVal,
-            textValue: textVal,
-            colorMode, gradStart, gradEnd,
-            textSizeMultiplier
-        };
-
-        const result = await ImageProcessor.analyze(bgCount, fgCount, this.app.screen.width, this.app.screen.height, source);
-        this.fieldGrid = result.fieldGrid;
-
-        const vW = this.fieldGrid.virtualW;
-        const vH = this.fieldGrid.virtualH;
-
-        result.bgAnalyses.forEach(tile => {
-            const fish = new Fish(tile.centroidX, tile.centroidY, this.defaultBlueprint, this.fishConfig,
-                { body: tile.primaryColor, fin: tile.secondaryColor, coverage: tile.spotCoverage }, bgScale, this);
-            fish.isForeground = false;
-
-            if (randomSpawnActive) {
-                const rx = Math.random() * vW;
-                const ry = Math.random() * vH;
-                fish.joints.forEach(j => { j.x = rx; j.y = ry; });
-            }
-
-            this.fishSchool.push(fish);
-            this.app.stage.addChild(fish.pixiMesh);
-        });
-
-        result.fgAnalyses.forEach(tile => {
-            const fish = new Fish(tile.centroidX, tile.centroidY, this.defaultBlueprint, this.fishConfig,
-                { body: tile.primaryColor, fin: tile.secondaryColor, coverage: tile.spotCoverage }, fgScale, this);
-            fish.isForeground = true;
-
-            if (randomSpawnActive) {
-                const rx = Math.random() * vW;
-                const ry = Math.random() * vH;
-                fish.joints.forEach(j => { j.x = rx; j.y = ry; });
-            }
-
-            this.fishSchool.push(fish);
-            this.app.stage.addChild(fish.pixiMesh);
-        });
-
-        this.fishSchool.forEach(fish => {
-            fish.updateMeshGeometry();
-        });
-    }
-
-    private setupListeners() {
-        // Intercept scroll wheel events
-        window.addEventListener("wheel", (e) => {
-            // If scrolling inside configuration menu, let the browser handle it naturally
-            if ((e.target as HTMLElement).closest('#config-view, #toggle-btn')) {
-                return;
-            }
-
-            this.runtimeZoom += e.deltaY * -0.0008;
-            this.runtimeZoom = Math.max(0.4, Math.min(4.0, this.runtimeZoom));
-        }, { passive: false });
-
-        // Unified Pointer down handler (Mouse & Touch)
-        window.addEventListener("pointerdown", (e) => {
-            if ((e.target as HTMLElement).closest('#config-view, #toggle-btn')) return;
-
+        window.addEventListener("pointerdown", (event) => {
+            if (isControlEvent(event.target)) return;
             this.isDragging = true;
-            this.lastPointerX = e.clientX;
-            this.lastPointerY = e.clientY;
+            this.lastPointerX = event.clientX;
+            this.lastPointerY = event.clientY;
         });
 
-        // Unified Pointer move handler
-        window.addEventListener("pointermove", (e) => {
-            if (this.isDragging) {
-                const dx = e.clientX - this.lastPointerX;
-                const dy = e.clientY - this.lastPointerY;
-
-                this.panX += dx;
-                this.panY += dy;
-
-                this.lastPointerX = e.clientX;
-                this.lastPointerY = e.clientY;
-            }
-
-            // Unproject global coordinates down into relative local canvas coordinates
-            const mx = (e.clientX - this.currentOffsetX) / this.currentScale;
-            const my = (e.clientY - this.currentOffsetY) / this.currentScale;
-            this.mouse.set(mx, my);
+        window.addEventListener("pointermove", (event) => {
+            if (!this.isDragging) return;
+            this.panX += event.clientX - this.lastPointerX;
+            this.panY += event.clientY - this.lastPointerY;
+            this.lastPointerX = event.clientX;
+            this.lastPointerY = event.clientY;
         });
 
-        // Unified Pointer up / cancel handler
         const stopDragging = () => {
             this.isDragging = false;
         };
         window.addEventListener("pointerup", stopDragging);
         window.addEventListener("pointercancel", stopDragging);
 
-        // Mobile Native Pinch-to-Zoom handling
-        window.addEventListener("touchmove", (e) => {
-            if ((e.target as HTMLElement).closest('#config-view, #toggle-btn')) return;
+        window.addEventListener(
+            "touchmove",
+            (event) => {
+                if (isControlEvent(event.target) || event.touches.length !== 2) return;
+                this.isDragging = false;
 
-            if (e.touches.length === 2) {
-                this.isDragging = false; // Kill pan drift to avoid jumping during pinch transitions
+                const dx = event.touches[0].clientX - event.touches[1].clientX;
+                const dy = event.touches[0].clientY - event.touches[1].clientY;
+                const distance = Math.hypot(dx, dy);
 
-                const dx = e.touches[0].clientX - e.touches[1].clientX;
-                const dy = e.touches[0].clientY - e.touches[1].clientY;
-                const dist = Math.sqrt(dx * dx + dy * dy);
-
-                if (this.lastTouchDist > 0) {
-                    const factor = dist / this.lastTouchDist;
-                    this.runtimeZoom = Math.max(0.4, Math.min(4.0, this.runtimeZoom * factor));
+                if (this.lastTouchDistance > 0) {
+                    this.zoom = clamp(this.zoom * (distance / this.lastTouchDistance), MIN_ZOOM, MAX_ZOOM);
                 }
-                this.lastTouchDist = dist;
-            }
-        }, { passive: true });
+                this.lastTouchDistance = distance;
+            },
+            { passive: true }
+        );
 
         window.addEventListener("touchend", () => {
-            this.lastTouchDist = 0;
+            this.lastTouchDistance = 0;
         });
-    }
-
-    private setupSliders() {
-        Object.keys(this.tokenMap).forEach(key => {
-            ['start', 'end', 'dur'].forEach(field => {
-                document.getElementById(`input-${key}-${field}`)?.addEventListener('input', () => {
-                    this.syncDOMStateToTimeline(key);
-                });
-            });
-        });
-
-        ['bgCount', 'bgScale', 'fgCount', 'fgScale', 'fontSize'].forEach(id => {
-            document.getElementById(`slide-${id}`)?.addEventListener('change', () => {
-                this.respSchoolWithSliders().catch(e => console.error("Hot update error:", e));
-            });
-        });
-
-        document.getElementById('check-randomSpawn')?.addEventListener('change', () => {
-            this.respSchoolWithSliders().catch(e => console.error("Spawn mutation breakdown:", e));
-        });
-    }
-
-    private setupMnemonicShareEngine() {
-        document.getElementById('btn-generate-url')?.addEventListener('click', () => {
-            const params = new URLSearchParams();
-            params.set('view', 'art');
-
-            const mode = (document.getElementById('asset-mode-select') as HTMLSelectElement).value;
-            const textVal = (document.getElementById('input-text-string') as HTMLInputElement).value.trim();
-            const imgVal = (document.getElementById('input-image-url') as HTMLInputElement).value.trim();
-            const colorMode = (document.getElementById('text-color-style-select') as HTMLSelectElement).value;
-            const randomSpawnActive = (document.getElementById('check-randomSpawn') as HTMLInputElement).checked;
-
-            params.set('m', mode);
-            if (textVal) params.set('t', encodeURIComponent(textVal));
-            if (imgVal) params.set('i', btoa(imgVal));
-            params.set('o', colorMode);
-            params.set('r', randomSpawnActive ? "1" : "0");
-
-            params.set('b', (document.getElementById('slide-bgCount') as HTMLInputElement).value);
-            params.set('x', (document.getElementById('slide-bgScale') as HTMLInputElement).value);
-            params.set('f', (document.getElementById('slide-fgCount') as HTMLInputElement).value);
-            params.set('z', (document.getElementById('slide-fgScale') as HTMLInputElement).value);
-            params.set('g', (document.getElementById('slide-fontSize') as HTMLInputElement).value);
-
-            Object.entries(this.tokenMap).forEach(([key, token]) => {
-                const curve = (document.getElementById(`cache-${key}-curve`) as HTMLInputElement).value;
-                const startVal = (document.getElementById(`input-${key}-start`) as HTMLInputElement).value;
-                const endVal = (document.getElementById(`input-${key}-end`) as HTMLInputElement).value;
-                const duration = (document.getElementById(`input-${key}-dur`) as HTMLInputElement).value;
-
-                if (curve === 'none') {
-                    params.set(token, `${startVal},none`);
-                } else {
-                    const cShort = curve === 'linear' ? 'l' : (curve === 'cubic' ? 'c' : 'e');
-                    params.set(token, `${startVal},${endVal},${duration},${cShort}`);
-                }
-            });
-
-            const shareLink = `${window.location.origin}${window.location.pathname}?${params.toString()}`;
-            navigator.clipboard.writeText(shareLink).then(() => {
-                alert("✨ Multi-Track Animation Packaged URL Copied!");
-                window.location.href = shareLink;
-            });
-        });
-    }
-
-    private tick(dt: number) {
-        const timeDeltaSeconds = dt / 60.0;
-
-        const virtualW = this.fieldGrid?.virtualW || 1920;
-        const virtualH = this.fieldGrid?.virtualH || 1080;
-
-        // =================================================================
-        // INDEPENDENT TIMELINE VELOCITY INTERPOLATION LIFECYCLE
-        // =================================================================
-        Object.keys(this.tokenMap).forEach(key => {
-            const track = this.timelines[key];
-            if (!track) return;
-
-            if (track.curve === 'none') {
-                this.fishConfig[key as keyof FishConfig] = track.startVal;
-            } else {
-                track.elapsed += timeDeltaSeconds;
-                const progress = Math.min(1.0, track.elapsed / track.duration);
-                let easeFactor = progress;
-
-                if (track.curve === 'cubic') {
-                    easeFactor = progress * progress * (3.0 - 2.0 * progress);
-                } else if (track.curve === 'exponential') {
-                    easeFactor = progress === 1.0 ? 1.0 : 1.0 - Math.pow(2, -10 * progress);
-                }
-
-                const blendedVal = track.startVal + (track.endVal - track.startVal) * easeFactor;
-                this.fishConfig[key as keyof FishConfig] = blendedVal;
-            }
-
-            const textDisplay = document.getElementById(`live-val-${key}`);
-            if (textDisplay) {
-                textDisplay.textContent = this.fishConfig[key as keyof FishConfig].toFixed(
-                    key === 'visualRange' || key === 'protectedRange' || key === 'affinityStrength' || key === 'mosaicFocus' ? 0 : 2
-                );
-            }
-        });
-
-        if (!this.isDragging) {
-            this.panX += (0 - this.panX) * 0.08 * dt;
-            this.panY += (0 - this.panY) * 0.08 * dt;
-        }
-
-        const scaleX = window.innerWidth / virtualW;
-        const scaleY = window.innerHeight / virtualH;
-        const aspectFitScale = Math.min(scaleX, scaleY);
-
-        this.currentScale = aspectFitScale * this.runtimeZoom;
-
-        // Inject pan coordinates straight into viewport transform offsets
-        this.currentOffsetX = (window.innerWidth - (virtualW * this.currentScale)) / 2 + this.panX;
-        this.currentOffsetY = (window.innerHeight - (virtualH * this.currentScale)) / 2 + this.panY;
-
-        this.app.stage.scale.set(this.currentScale);
-        this.app.stage.position.set(this.currentOffsetX, this.currentOffsetY);
-
-        // =================================================================
-        // SIMULATION STEP
-        // =================================================================
-        const cellSize = this.fishConfig.visualRange;
-        const cols = Math.ceil(virtualW / cellSize);
-        const rows = Math.ceil(virtualH / cellSize);
-
-        const grid: Fish[][] = Array.from({ length: cols * rows }, () => []);
-
-        for (let i = 0; i < this.fishSchool.length; i++) {
-            const fish = this.fishSchool[i];
-            const cellX = Math.max(0, Math.min(cols - 1, Math.floor(fish.headPos.x / cellSize)));
-            const cellY = Math.max(0, Math.min(rows - 1, Math.floor(fish.headPos.y / cellSize)));
-            grid[cellX + cellY * cols].push(fish);
-        }
-
-        for (let i = 0; i < this.fishSchool.length; i++) {
-            const fish = this.fishSchool[i];
-            fish.schooling(grid, virtualW, virtualH);
-            fish.move(dt);
-        }
     }
 }
